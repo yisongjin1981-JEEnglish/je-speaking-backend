@@ -73,6 +73,7 @@ app.post("/api/speaking/grade", async (req, res) => {
     const audioFile = files?.audio;
     const userEmail = body?.userEmail?.toLowerCase() || "anonymous@example.com";
     const examples = JSON.parse(body?.examples || "[]");
+    const labels = ["Main Subject", "Appearance", "Action", "Background", "Opinion"];
     if (!validEmail(userEmail) || !audioFile || Array.isArray(audioFile) || !Array.isArray(examples) || examples.length!==5 || examples.some(s=>typeof s!=="string" || !s.trim() || s.length>6000)) return res.status(400).json({error:"Invalid speaking request."});
     await serializeUsage(async () => {
       const usageData = await readUsage();
