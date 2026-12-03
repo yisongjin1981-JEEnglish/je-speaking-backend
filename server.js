@@ -14,7 +14,8 @@ const PORT = process.env.PORT || 10000;
 const openai = new OpenAI({ apiKey: process.env.OPENAI_API_KEY });
 const JSONBIN_URL = process.env.JSONBIN_URL;
 const JSONBIN_KEY = process.env.JSONBIN_KEY;
-const WRITING_MODEL = process.env.WRITING_MODEL || "gpt-6-luna";
+const FEEDBACK_MODEL = process.env.WRITING_MODEL || "gpt-6-luna";
+const TRANSCRIPTION_MODEL = "gpt-transcribe";
 const WRITING_SECRET = process.env.JE_WRITING_SECRET;
 const MIN_WORDS = 80;
 app.use(cors({ origin: process.env.CLIENT_URL || "https://jeenglish.com", methods: ["GET", "POST"] }));
@@ -81,8 +82,8 @@ app.post("/api/speaking/grade", async (req, res) => {
       if (userUsage.used >= userUsage.limit) return res.status(403).json({error:"Monthly limit reached (30 feedbacks)."});
       tempPath = path.join("/tmp", randomUUID() + (path.extname(audioFile.name) || ".webm"));
       await audioFile.mv(tempPath);
-      const transcription = await openai.audio.transcriptions.create({file:fs.createReadStream(tempPath), model:"whisper-1", response_format:"text"});
-      const text = transcription.trim();
+      const transcription = await openai.audio.transcriptions.create({file:fs.createReadStream(tempPath), model:TRANSCRIPTION_MODEL, response_format:"json"});
+      const text = (transcription.text || "").trim();
       const wordCount = countWords(text);
       const sampleWordCount = countWords(examples.filter(s=>typeof s==='string').join(' '));
       if (!wordCount) return res.status(422).json({error:"No speech could be transcribed. Please record again."});
@@ -95,7 +96,7 @@ app.post("/api/speaking/grade", async (req, res) => {
           vocabulary:{type:"string"}, grammar:{type:"string"}
         }, required:["coverage","structureTip","lengthTip","vocabulary","grammar"]
       };
-      const completion = await openai.chat.completions.create({model:"gpt-4o-mini", messages:[{role:"system",content:feedbackPrompt + "\nIMPORTANT: coverage must be an object with keys step1, step2, step3, step4, step5 (not an array). Always provide every key. If there are no useful vocabulary upgrades or important grammar errors, write a short sentence saying so."},{role:"user",content:JSON.stringify({steps:labels.map((name,i)=>({name,example:examples[i]})),transcript:text,wordCount,sampleWordCount})}],temperature:0.3,response_format:{type:"json_schema",json_schema:{name:"photo_speaking_feedback",strict:true,schema}}});
+      const completion = await openai.chat.completions.create({model:FEEDBACK_MODEL, messages:[{role:"system",content:feedbackPrompt + "\nIMPORTANT: coverage must be an object with keys step1, step2, step3, step4, step5 (not an array). Always provide every key. If there are no useful vocabulary upgrades or important grammar errors, write a short sentence saying so."},{role:"user",content:JSON.stringify({steps:labels.map((name,i)=>({name,example:examples[i]})),transcript:text,wordCount,sampleWordCount})}],max_completion_tokens:1800,response_format:{type:"json_schema",json_schema:{name:"photo_speaking_feedback",strict:true,schema}}});
       const message = completion.choices[0]?.message;
       if (!message?.content || message.refusal) throw new Error("Speaking model returned no usable feedback");
       const f = JSON.parse(message.content);
@@ -156,7 +157,7 @@ app.post("/api/writing/grade", async (req,res)=>{
       const u = usageRecord(usageData,userEmail,month());
       if(u.used>=u.limit) return res.status(403).json({error:"Monthly AI feedback limit reached."});
       const completion = await openai.chat.completions.create({
-        model:WRITING_MODEL,
+        model:FEEDBACK_MODEL,
         messages:[{role:"system",content:writingSystem},{role:"user",content:JSON.stringify({question,structure,structureGuide,example,answer})}],
         response_format:{type:"json_object"}, max_completion_tokens:1800
       });
