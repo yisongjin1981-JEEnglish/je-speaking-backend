@@ -182,7 +182,7 @@ app.post("/api/writing/grade", async (req,res)=>{
     });
   }catch(err){console.error("Writing grading failed:",err.message);if(!res.headersSent)res.status(502).json({error:"Writing feedback is temporarily unavailable. Please try again later."});}
 });
-const PHOTO_BANK = Object.freeze(Object.fromEntries([
+const PHOTO_BANK = Object.freeze(Object.assign(Object.fromEntries([
   {
     image: "https://jeenglish.com/wp-content/uploads/2026/04/fast1.jpg",
     type: "people",
@@ -233,7 +233,7 @@ const PHOTO_BANK = Object.freeze(Object.fromEntries([
     type: "landscape",
     answer: "This picture shows several colorful hot air balloons in a wide, open landscape. The balloons are the most noticeable objects because of their size and bright patterns. Some have orange sections, while others have darker stripes, so they stand out against the surrounding scenery. A few balloons appear to be rising into the air, while others may still be preparing to take off. Near the ground, there are vehicles and a small number of people who seem to be involved in the activity. The balloons are spread across the open area, with rocky hills visible farther away under a clear sky. This arrangement gives the scene a strong sense of space and distance. Overall, the picture feels exciting and adventurous. It looks like a tourist or recreational activity where people gather to enjoy the landscape from a different perspective."
   }
-].map(q=>[q.image.match(/fast\d+/)[0],{type:q.type,answer:q.answer}])));
+].map(q=>[q.image.match(/fast\d+/)[0],{type:q.type,answer:q.answer}])), {guided1:{type:"people",answer:"I can see a young adult man at a train station. He has short dark hair and a beard, a brown coat over a dark hoodie, dark pants, white shoes and a backpack. He is walking along the platform while holding the straps of his backpack and looking to the side. A yellow train is next to the platform. Railway tracks, a pillar and an electronic information board are in the background. The station looks quiet with very few people around. Overall, the scene feels calm and peaceful."}}));
 const PHOTO_CRITERIA = {
   people: [
     ["Main subject", "I introduced who I could see and where they were."],
@@ -591,4 +591,4 @@ async function handleAssessment(req,res){
   }
 }
 
-app.listen(PORT,()=>console.log("JE Assessment V3.2.1 (Photo + Interactive) running on port " + PORT));
+app.listen(PORT,()=>console.log("JE Assessment V3.2.2 (Photo Fast + Guided 1 + Interactive) running on port " + PORT));
