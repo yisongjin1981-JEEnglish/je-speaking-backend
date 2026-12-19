@@ -26,8 +26,14 @@ app.use(cors({ origin: process.env.CLIENT_URL || "https://jeenglish.com", method
 // This specific route uses the exact signed bytes and a bounded raw parser.
 const assessmentRaw = express.raw({type:"application/json",limit:"8mb",inflate:false});
 app.post("/api/assessment/grade",(req,res)=>{
+  const trace=randomUUID();
+  req.jeTrace=trace;
+  const started=Date.now();
+  assessmentLog(trace,"request_received");
+  res.once("finish",()=>assessmentLog(trace,"response",{status:res.statusCode,ms:Date.now()-started}));
+  res.once("close",()=>{if(!res.writableFinished)assessmentLog(trace,"connection_closed",{ms:Date.now()-started});});
   assessmentRaw(req,res,err=>{
-    if(err)return res.status(err.status===413?413:400).json({error:"Invalid or oversized assessment request."});
+    if(err){assessmentLog(trace,"invalid_body",{status:err.status===413?413:400});return res.status(err.status===413?413:400).json({error:"Invalid or oversized assessment request."});}
     return handleAssessment(req,res);
   });
 });
@@ -297,6 +303,20 @@ const ASSESSMENT_MODEL = process.env.JE_ASSESSMENT_MODEL || FEEDBACK_MODEL;
 const MAX_ASSESSMENT_AUDIO = 5 * 1024 * 1024;
 const RECEIPTS_KEY = "__je_wp_assessment_receipts_v1";
 const RECEIPT_TTL_MS = 48 * 60 * 60 * 1000;
+const FRESH_RECOVERY_MS = 60 * 60 * 1000;
+function assessmentLog(trace,stage,fields={}){
+  console.log(JSON.stringify({event:"je_assessment",trace,stage,...fields}));
+}
+function assessmentErrorFields(err){
+  const n=Number(err?.response?.status ?? err?.status);
+  return {status:Number.isInteger(n)&&n>=100&&n<=599?n:null,
+    type:err instanceof AssessmentError?"AssessmentError":err?.isAxiosError?"StorageHTTPError":"UpstreamError"};
+}
+function freshRecovery(d,now=Date.now()){
+  const started=d.recovery_started_at;
+  return d.credit_action==="recover" && d.recovery_protocol==="fresh_v1" &&
+    Number.isSafeInteger(started) && started>0 && now-started*1000>=-30000 && now-started*1000<=FRESH_RECOVERY_MS;
+}
 const AUDIO_RATE = 16000;
 const AUDIO_FORMATS = {
   "audio/webm": { ext:".webm", format:"matroska" },
@@ -736,49 +756,86 @@ function sendReceipt(res,d,r,fingerprint){
 }
 async function handleAssessment(req,res){
   let tempDir;
-  const arrived=Date.now();
+  const arrived=Date.now(),trace=req.jeTrace||randomUUID();
+  let stage="authenticate";
   try{
     const {d,audio}=verifyAssessmentRequest(req);
+    assessmentLog(trace,"authorized",{trainer:d.trainer_type,action:d.credit_action,assessment:d.assessment_id});
     const identityKey=sha256(d.user_id+":"+d.assessment_id);
     const fingerprint=sha256(JSON.stringify([d.user_id,d.email,d.trainer_type,d.question_id,d.standard_version,d.audio_mime,d.skill==="writing"?sha256(d.answer):sha256(audio)]));
     await serializeUsage(async()=>{
       if(Date.now()-arrived>15000 || res.destroyed)rejectAssessment(503,"Assessment service is busy. Retry the same recording.");
-      const usageData=await readUsage(),records=receiptMap(usageData);
-      if(Object.hasOwn(records,identityKey))return sendReceipt(res,d,records[identityKey],fingerprint);
-      // Recovery NEVER launches another paid model call, even if no receipt exists.
-      if(d.credit_action==="recover")rejectAssessment(409,"No recovery receipt is available. Contact support if this persists.");
-      // Persist a pending receipt BEFORE any paid call. A crash/unknown result stays
-      // pending; manual reconciliation is safer than automatic duplicate charging.
+      stage="receipt_read";
+      assessmentLog(trace,stage);
+      const usageData=await readUsage(),hadReceiptNamespace=Object.hasOwn(usageData,RECEIPTS_KEY),records=receiptMap(usageData);
+      if(Object.hasOwn(records,identityKey)){
+        assessmentLog(trace,"receipt_found",{state:records[identityKey].state});
+        return sendReceipt(res,d,records[identityKey],fingerprint);
+      }
+      // Only a recent, server-authorized reservation from the new WP build qualifies.
+      // Never assume a legacy/expired/missing-store or pending receipt is safe to refund.
+      // The durable failure tombstone blocks a late original grade from starting AI.
+      // This relies on the existing single-instance serialized JSONBin receipt store.
+      if(d.credit_action==="recover"){
+        if(!hadReceiptNamespace||!freshRecovery(d)){
+          assessmentLog(trace,"missing_receipt_unconfirmed");
+          rejectAssessment(409,"No recovery receipt is available. Contact support if this persists.");
+        }
+        stage="recovery_tombstone_write";
+        assessmentLog(trace,stage);
+        records[identityKey]={time:Date.now(),fingerprint,state:"failed"};
+        await writeUsage(usageData);
+        assessmentLog(trace,"no_assessment_confirmed");
+        if(!res.destroyed)return sendReceipt(res,d,records[identityKey],fingerprint);
+        return;
+      }
+      // Persist a pending receipt BEFORE any paid call.
+      stage="pending_receipt_write";
+      assessmentLog(trace,stage);
       records[identityKey]={time:Date.now(),fingerprint,state:"pending"};
       await writeUsage(usageData);
       let result;
       try{
+        stage="ai_evaluation";
+        assessmentLog(trace,stage);
         if(d.skill==="writing"){result=await (d.trainer_type==="summarize_conversation"?evaluateSummarizeConversation(d):d.trainer_type==="writing_structure"?evaluateWritingStructure(d):evaluatePhotoWriting(d));}else{
         tempDir=await fs.promises.mkdtemp(path.join(os.tmpdir(),"je-assess-"));
         const interactive=d.trainer_type==="interactive_speaking",rts=d.trainer_type==="read_then_speak",sample=d.trainer_type==="speaking_sample";
         const {wav,metrics}=await decodeAssessmentAudio(audio,d.audio_mime,tempDir,interactive?INTERACTIVE_STANDARD:rts?RTS_STANDARD:sample?SS_STANDARD:PHOTO_STANDARD);
+        stage="transcription";
+        assessmentLog(trace,stage);
         const transcription=await openai.audio.transcriptions.create({file:fs.createReadStream(wav),
           model:TRANSCRIPTION_MODEL,response_format:"json",prompt:(interactive||rts||sample)?"An English language learner is answering a spoken question. Transcribe only words actually spoken; preserve errors, hesitations and repetitions. Do not rewrite or add words.":"An English language learner is describing a still photograph for a speaking exercise. Transcribe only words actually spoken, preserving errors, hesitations and repetitions. Do not rewrite the answer or insert words from the task context."},{timeout:25000,maxRetries:0});
         const transcript=typeof transcription.text==="string"?transcription.text.trim():"";
         if(!countWords(transcript))rejectAssessment(422,"No speech could be transcribed.");
+        stage="ai_evaluation";
+        assessmentLog(trace,stage);
         result=await (interactive?evaluateInteractiveText(d,transcript,metrics):rts?evaluateRTSText(d,transcript,metrics):sample?evaluateSSText(d,transcript,metrics):evaluatePhotoText(d,transcript,metrics));
         }
       }catch(err){
         // No valid result is available. Persist this outcome before allowing WP
         // to release the reservation. A failed write leaves the credit pending.
+        assessmentLog(trace,"evaluation_failed",{at:stage,...assessmentErrorFields(err)});
+        stage="failed_receipt_write";
+        assessmentLog(trace,stage);
         records[identityKey]={time:Date.now(),fingerprint,state:"failed"};
         await writeUsage(usageData);
+        assessmentLog(trace,"failed_receipt_saved");
         if(!res.destroyed)res.status(422).json({...assessmentIdentity(d),credit_state:"not_completed",
           error:err instanceof AssessmentError?err.message:"No usable AI feedback was produced. Please record again."});
         return;
       }
       // No quota read/increment here. Store just the three flags for recovery.
+      assessmentLog(trace,"evaluation_completed");
+      stage="completed_receipt_write";
+      assessmentLog(trace,stage);
       records[identityKey]={time:Date.now(),fingerprint,state:"completed",criteria:result.criteria};
       await writeUsage(usageData);
+      assessmentLog(trace,"completed_receipt_saved");
       if(!res.destroyed)res.json({...result,credit_state:"completed"});
     });
   }catch(err){
-    if (!(err instanceof AssessmentError)) console.error("JE assessment failed:",err?.name||"UnknownError");
+    assessmentLog(trace,"assessment_failed",{at:stage,...assessmentErrorFields(err)});
     if(!res.headersSent&&!res.destroyed)res.status(err instanceof AssessmentError?err.status:502).json({
       error:err instanceof AssessmentError?err.message:"AI assessment is temporarily unavailable. Please retry."
     });
@@ -787,4 +844,4 @@ async function handleAssessment(req,res){
   }
 }
 
-app.listen(PORT,()=>console.log("JE Assessment V3.3.2 (All Seven Trainers) running on port " + PORT));
+app.listen(PORT,()=>console.log("JE Assessment V3.3.3 (Stability) running on port " + PORT));
