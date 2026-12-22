@@ -11,6 +11,7 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { createRequire } from "node:module";
 import os from "node:os";
+import { mountOET } from "./oet-assessment.js";
 
 dotenv.config();
 const app = express();
@@ -46,6 +47,7 @@ app.get("/api/assessment/spelling-dictionary",(req,res)=>{
     res.send(words);
   }catch(e){res.status(503).json({error:"Spelling dictionary not installed."});}
 });
+mountOET(app, openai);
 app.use(express.json({ limit: "100kb" }));
 app.use(fileUpload());
 
