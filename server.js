@@ -4,7 +4,6 @@ import fileUpload from "express-fileupload";
 import dotenv from "dotenv";
 import fs from "fs";
 import path from "path";
-import axios from "axios";
 import { createHmac, timingSafeEqual, randomUUID, createHash } from "node:crypto";
 import { OpenAI } from "openai";
 import { execFile } from "node:child_process";
@@ -17,8 +16,6 @@ dotenv.config();
 const app = express();
 const PORT = process.env.PORT || 10000;
 const openai = new OpenAI({ apiKey: process.env.OPENAI_API_KEY });
-const JSONBIN_URL = process.env.JSONBIN_URL;
-const JSONBIN_KEY = process.env.JSONBIN_KEY;
 const FEEDBACK_MODEL = process.env.WRITING_MODEL || "gpt-6-luna";
 const TRANSCRIPTION_MODEL = "gpt-transcribe";
 const WRITING_SECRET = process.env.JE_WRITING_SECRET;
@@ -51,21 +48,14 @@ mountOET(app, openai);
 app.use(express.json({ limit: "100kb" }));
 app.use(fileUpload());
 
-// Fail closed when storage is unavailable. Never overwrite the bin with an empty object after a failed read.
-async function readUsage() {
-  const res = await axios.get(JSONBIN_URL + "/latest", { timeout: 10000, headers: {
-    "X-Master-Key": JSONBIN_KEY, "X-Bin-Meta": "false",
-    "Cache-Control": "no-cache, no-store, must-revalidate", "Pragma": "no-cache", "Expires": "0"
-  }});
-  const data = res.data?.record || res.data;
-  if (!data || typeof data !== "object" || Array.isArray(data)) throw new Error("Invalid usage data");
-  return data;
-}
-async function writeUsage(data) {
-  await axios.put(JSONBIN_URL, data, { timeout: 10000, headers: {
-    "Content-Type": "application/json", "X-Master-Key": JSONBIN_KEY, "X-Bin-Meta": "false"
-  }});
-}
+// In-memory store (replaces JSONBin). No external account and no request limit.
+// Cleared whenever this Render service restarts, sleeps or redeploys. WordPress remains
+// the source of truth for student credits; this holds only short-lived retry receipts
+// and the monthly counters used by the older Step-by-Step routes.
+// Copies on read/write, so a failed request never leaves half-finished changes behind.
+let usageStore = { "__je_wp_assessment_receipts_v1": {} };
+async function readUsage() { return structuredClone(usageStore); }
+async function writeUsage(data) { usageStore = structuredClone(data); }
 const month = () => new Date().toISOString().slice(0, 7);
 const validEmail = e => typeof e === "string" && e.length <= 254 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e);
 function usageRecord(data, email, key) {
@@ -75,7 +65,7 @@ function usageRecord(data, email, key) {
   if (!Number.isInteger(u.used) || u.used < 0 || !Number.isInteger(u.limit) || u.limit < 0) throw new Error("Invalid usage record");
   return u;
 }
-// One queue across both grading routes protects the shared JSONBin read/modify/write cycle
+// One queue across both grading routes protects the in-memory read/modify/write cycle
 // on ONE Node process. Multiple Render instances require transactional shared storage.
 let usageQueue = Promise.resolve();
 function serializeUsage(fn) {
@@ -298,7 +288,7 @@ const PHOTO_CRITERIA = {
 
 // ===== JE Assessment V1: trusted WordPress -> Render route =====
 // Keep the existing Step-by-Step APIs intact. Only Fast Photo Speaking is enabled here.
-// WordPress reserves and commits credits. JSONBin stores only retry receipts
+// WordPress reserves and commits credits. The in-memory store keeps only retry receipts
 // for this route; the existing legacy routes still use the legacy quota.
 const ASSESSMENT_SECRET = process.env.JE_ASSESSMENT_SECRET;
 const ASSESSMENT_MODEL = process.env.JE_ASSESSMENT_MODEL || FEEDBACK_MODEL;
@@ -777,7 +767,7 @@ async function handleAssessment(req,res){
       // Only a recent, server-authorized reservation from the new WP build qualifies.
       // Never assume a legacy/expired/missing-store or pending receipt is safe to refund.
       // The durable failure tombstone blocks a late original grade from starting AI.
-      // This relies on the existing single-instance serialized JSONBin receipt store.
+      // This relies on the existing single-instance serialized in-memory receipt store.
       if(d.credit_action==="recover"){
         if(!hadReceiptNamespace||!freshRecovery(d)){
           assessmentLog(trace,"missing_receipt_unconfirmed");
@@ -846,4 +836,4 @@ async function handleAssessment(req,res){
   }
 }
 
-app.listen(PORT,()=>console.log("JE Assessment V3.3.3 (Stability) running on port " + PORT));
+app.listen(PORT,()=>console.log("JE Assessment V3.4.0 (No JSONBin) running on port " + PORT));
