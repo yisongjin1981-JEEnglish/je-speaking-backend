@@ -304,7 +304,7 @@ REFERENCE PERFORMANCES with their real scores (intelligibility, fluency, appropr
 OTHER RULES
 Wrong word for an important object or action: if the candidate mixes up two things, so that the patient could misunderstand what to do (for example "installing" something the patient should hold and walk with), explain the mix-up in the giving feedback and give the correct sentence.
 Fluency: also use the pause measurements provided, if any.
-The recording stops automatically at 5 minutes. If recording_seconds is 295 or more, a last sentence that is cut off is caused by the clock: never count it as a fault. Not finishing all the tasks is not penalised if the time was used well. If tasks were not reached, say in the structure feedback which earlier part took too long.
+The recording stops automatically at 5 minutes. If recording_seconds is 295 or more, a last sentence that is cut off is caused by the clock: never count it as a fault. Not finishing all the tasks never lowers a score, in structure or anywhere else: judge structure only on the part of the conversation that took place. If that part moved in a sensible order and the explanations could be followed, structure is 2, even when the last tasks were not reached. If tasks were not reached, you may still advise in the structure feedback which earlier part took too long.
 Task coverage: for EACH task on the role card (by index) report "covered", "partial" (attempted but an important element missing) or "missing". The examples after "e.g." are suggestions, not a checklist.
 Feedback: one or two short, specific sentences per criterion in simple English, addressed to the candidate as "you", referring to what they actually said. Never mention scores, bands, grades or the reference performances. For a criterion below the grade B level, say what was missing and give one natural sentence the candidate could have said. For perspective, quote the patient's words that needed more attention. For intelligibility, say briefly that it is estimated from the transcript.
 Corrections: up to 4 real language errors or clearly unsuitable phrases from the candidate's turns. "original" must be copied exactly from the transcript (a short phrase); "suggestion" is the better version in natural spoken English; "explanation" is one short sentence. Never invent errors.
@@ -446,7 +446,7 @@ export function mountOET(app, openai, opts = {}) {
 
   app.get("/api/oet/health", (req, res) => {
     const s = process.env.OET_ASSESSMENT_SECRET;
-    res.json({ ok: true, service: "oet-assessment", standard: STANDARD, speaking: SPEAKING, speaking_rules: "2027-01-02c", configured: typeof s === "string" && s.length >= 32, busy: running, queued: waiting.length });
+    res.json({ ok: true, service: "oet-assessment", standard: STANDARD, speaking: SPEAKING, speaking_rules: "2027-01-02d", configured: typeof s === "string" && s.length >= 32, busy: running, queued: waiting.length });
   });
 
   app.post("/api/oet/check", (req, res) => raw(req, res, err => {
